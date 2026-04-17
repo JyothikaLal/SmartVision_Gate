@@ -1,13 +1,16 @@
-# SmartVision - Vehicle Registration System
+# SmartVision - End-to-End Vehicle Registration + Video Entry Decision System
 
 **Linux Systems**
 
 ## Table of Contents
 
+- [Project Overview (End-to-End)](#project-overview-end-to-end)
+- [Complete Workflow (Registration to Entry Decision)](#complete-workflow-registration-to-entry-decision)
 - [System Requirements](#system-requirements)
 - [Installation Guide](#installation-guide)
 - [Backend Setup](#backend-setup)
 - [Testing License Plate Detection](#testing-license-plate-detection-mainpy)
+- [Video-Based Entry Decision Dashboard](#video-based-entry-decision-dashboard)
 - [Backend Registration Validation](#backend-registration-validation-new-features)
 - [Mobile App Build](#mobile-app-build)
 - [APK Installation Methods](#apk-installation-methods)
@@ -15,6 +18,55 @@
 - [Face Verification (Access Control)](#face-verification-access-control)
 - [Registration Flow](#registration-flow)
 - [Database Management](#database-management)
+
+---
+
+## Project Overview (End-to-End)
+
+SmartVision is a **complete local vehicle access system** with two connected parts:
+
+1. **Registration pipeline** (mobile + backend)
+  - User registers vehicle details and image.
+  - Backend validates plate from image, prevents duplicates, and stores record.
+  - System creates/stores reference assets used during verification.
+
+2. **Video-based entry decision pipeline** (analyzer + dashboard)
+  - System reads incoming vehicle video.
+  - Detects vehicle + plate, checks registration, and compares against registered reference.
+  - Produces a final decision (**VALID / NOT VALID**) and user-friendly reason.
+
+Everything runs on your local machine/network: no cloud dependency required.
+
+---
+
+## Complete Workflow (Registration to Entry Decision)
+
+### A) Registration Phase
+
+1. User opens mobile app and passes face verification.
+2. User enters vehicle details and uploads/captures vehicle image.
+3. Backend (`app/app.py`) validates:
+  - plate detected from image,
+  - entered plate matches detected plate,
+  - duplicate plate prevention.
+4. Backend stores vehicle in SQLite (`database/vehicles.db`).
+5. Backend stores original image in `vehicle_images/`.
+6. Reference mask image is saved in `database/vehicle_mask/` (plate-based filename).
+
+### B) Entry Verification Phase (Video)
+
+1. Run analyzer (`src/main.py`) or dashboard runner (`run_main_with_dashboard.py`).
+2. System detects vehicle body and reads license plate from video frames.
+3. Registration check is done against `vehicles.db`.
+4. If registered and reference mask exists, MMVS verifies with:
+  - Structural similarity (SSIM)
+  - Color similarity
+  - Shape similarity
+  - Perceptual appearance hash
+5. Final output is generated:
+  - Decision: `VALID` or `NOT VALID`
+  - Registration status: `REGISTERED` / `NOT REGISTERED`
+  - Human-friendly reason for invalid cases.
 
 ---
 
@@ -117,6 +169,44 @@ python3 app/app.py
 **Backend will start at:** `http://localhost:5000`
 
 **IMPORTANT:** Keep the terminal window open while using the mobile app.
+
+---
+
+## Video-Based Entry Decision Dashboard
+
+Use this mode to see live video + final access decision in one UI.
+
+### Run dashboard + analyzer together
+
+```bash
+cd /home/SmartVision
+python3 run_main_with_dashboard.py
+```
+
+Open: `http://127.0.0.1:7860`
+
+### What it shows
+
+- Live vehicle video stream
+- Final decision (`VALID` / `NOT VALID`)
+- License plate
+- Registration status
+- Owner details (if registered)
+- Reason (shown for invalid decisions)
+
+### Input/Reference data used
+
+- Registration DB: `database/vehicles.db`
+- Reference masks: `database/vehicle_mask/<PLATE>.jpg`
+- Analyzer logic: `src/main.py`
+
+### Typical reasons for NOT VALID
+
+- Vehicle not registered
+- Vehicle structure mismatch
+- Vehicle colour mismatch
+- Overall appearance mismatch
+- Missing reference mask for registered plate
 
 ---
 
@@ -591,6 +681,17 @@ SmartVision/
 ├── app/
 │   └── app.py                       # Flask backend server
 │
+├── src/
+│   ├── main.py                      # Video analyzer + final verdict logic
+│   ├── config/cfg.py                # Paths/configuration
+│   └── modules/                     # Detection + verification modules
+│       ├── vehicle_detection.py
+│       ├── license_plate_detection.py
+│       ├── vehicle_verification.py  # MMVS scoring (SSIM/color/shape/pHash)
+│       └── facial_recognition.py
+│
+├── run_main_with_dashboard.py       # Analyzer + live dashboard runner
+│
 ├── mobile_app/                      # Flutter mobile application
 │   ├── lib/
 │   │   ├── main.dart                # Application entry point
@@ -612,6 +713,9 @@ SmartVision/
 │
 ├── database/
 │   └── vehicles.db                  # SQLite database file
+│   └── vehicle_mask/                # Registered reference vehicle masks
+│       ├── KL08AM671.jpg
+│       └── ...
 │   └── faces/                        # Authorized face database (NEW)
 │       └── <person_name>/
 │           ├── img1.jpg
@@ -675,6 +779,12 @@ python3 app/app.py
 
 # Make script executable
 chmod +x ./setup_and_run.sh
+
+# Run video analyzer only (console logs)
+python3 -m src.main
+
+# Run analyzer + dashboard UI
+python3 run_main_with_dashboard.py
 ```
 
 ### Mobile App Operations
@@ -941,6 +1051,27 @@ This ensures:
 ## Additional Information
 
 ### System Architecture
+
+```mermaid
+flowchart LR
+  U[User] --> M[Mobile App\nFlutter]
+  M -->|POST /api/register\nvehicle details + image| B[Backend API\nFlask app/app.py]
+
+  B -->|INSERT/SELECT| DB[(SQLite\ndatabase/vehicles.db)]
+  B -->|save original image| VI[(vehicle_images/)]
+  B -->|save reference mask| VM[(database/vehicle_mask/)]
+
+  U -->|Run entry check| D[Dashboard Runner\nrun_main_with_dashboard.py]
+  D -->|spawns| A[Analyzer\nsrc/main.py]
+  D -->|video feed display| UI[Dashboard UI\nDecision + Reason]
+
+  VS[(Input video/camera)] --> A
+  DB --> A
+  VM --> A
+
+  A -->|plate detection + MMVS verification\nVALID / NOT VALID + reason| D
+  D --> UI
+```
 
 **Frontend:** Flutter (Dart)
 - Cross-platform mobile framework
