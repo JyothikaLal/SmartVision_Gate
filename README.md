@@ -6,15 +6,15 @@
 
 - [Project Overview (End-to-End)](#project-overview-end-to-end)
 - [Complete Workflow (Registration to Entry Decision)](#complete-workflow-registration-to-entry-decision)
+- [ML Pipeline (Core of SmartVision)](#ml-pipeline-core-of-smartvision)
+- [Model Stack and Decision Engine](#model-stack-and-decision-engine)
 - [System Requirements](#system-requirements)
 - [Installation Guide](#installation-guide)
 - [Backend Setup](#backend-setup)
-- [Testing License Plate Detection](#testing-license-plate-detection-mainpy)
 - [Video-Based Entry Decision Dashboard](#video-based-entry-decision-dashboard)
+- [Testing License Plate Detection](#testing-license-plate-detection-mainpy)
 - [Backend Registration Validation](#backend-registration-validation-new-features)
-- [Mobile App Build](#mobile-app-build)
-- [APK Installation Methods](#apk-installation-methods)
-- [How to Use](#how-to-use)
+- [Mobile Client (Minimal Setup)](#mobile-client-minimal-setup)
 - [Face Verification (Access Control)](#face-verification-access-control)
 - [Registration Flow](#registration-flow)
 - [Database Management](#database-management)
@@ -67,6 +67,84 @@ Everything runs on your local machine/network: no cloud dependency required.
   - Decision: `VALID` or `NOT VALID`
   - Registration status: `REGISTERED` / `NOT REGISTERED`
   - Human-friendly reason for invalid cases.
+
+---
+
+## ML Pipeline (Core of SmartVision)
+
+SmartVision verification is not a single-model yes/no check. It is a **multi-stage inference pipeline**:
+
+1. **Vehicle Segmentation**
+  - Model: `models/yolo11m-seg.pt`
+  - Purpose: isolate the vehicle body from background.
+
+2. **License Plate Detection + OCR**
+  - Detector: `models/license_plate_detector.pt`
+  - OCR: `easyocr`
+  - Purpose: read plate text for DB lookup.
+
+3. **Registration Retrieval**
+  - Lookup in `database/vehicles.db` using normalized plate text.
+  - Fetch owner metadata and reference asset path.
+
+4. **Reference-Based Verification (MMVS)**
+  - Compare current vehicle against registered reference mask in `database/vehicle_mask/`.
+  - Run 4 complementary similarity checks (structure, color, shape, appearance).
+
+5. **Final Decision and Explanation**
+  - Aggregate frame-level outputs into final verdict.
+  - Return final decision + human-readable reason in dashboard.
+
+---
+
+## Model Stack and Decision Engine
+
+### Multi-Modal Vehicle Verification System (MMVS)
+
+Implemented in `src/modules/vehicle_verification.py`.
+
+SmartVision fuses four signals:
+
+- **SSIM (Structure)** — checks body-level structural similarity.
+- **HSV Color Similarity** — compares vehicle color distribution.
+- **Hu Moments (Shape)** — compares geometric shape descriptors.
+- **Perceptual Hash (Appearance)** — compares overall visual signature.
+
+### Weighted Fusion
+
+Default weights:
+
+- SSIM: `0.30`
+- Color: `0.25`
+- Shape: `0.25`
+- pHash: `0.20`
+
+Composite score:
+
+$$
+S = 0.30\,S_{ssim} + 0.25\,S_{color} + 0.25\,S_{shape} + 0.20\,S_{phash}
+$$
+
+Decision threshold in analyzer: `0.65`.
+
+### Temporal Stabilization
+
+`src/main.py` evaluates approximately one frame per second and tracks:
+
+- `valid_count`
+- `fraud_count`
+
+Final verdict is based on majority trend across analyzed frames, not a single frame spike.
+
+### Interpretable Invalid Reasons
+
+For failed matches, SmartVision generates plain-language reasons like:
+
+- structure mismatch,
+- colour mismatch,
+- overall appearance mismatch,
+- not registered,
+- missing reference mask.
 
 ---
 
@@ -193,6 +271,17 @@ Open: `http://127.0.0.1:7860`
 - Registration status
 - Owner details (if registered)
 - Reason (shown for invalid decisions)
+
+### Dashboard Screenshots
+
+**Valid Vehicle Decision** — Vehicle matches registered profile:
+![Valid Decision](dashboard/dashboard-valid.png)
+
+**Invalid Vehicle Decision** — Detected discrepancies in structure/color:
+![Invalid Decision](dashboard/dashboard-invalid.png)
+
+**Not Registered Vehicle** — License plate not in database:
+![Not Registered](dashboard/dashboard-not-registered.png)
 
 ### Input/Reference data used
 
@@ -333,208 +422,33 @@ Located in `app/app.py`, this function:
 - OCR Engine: `easyocr` (Easy OCR with English)
 
 
-## Finding Your Computer's IP Address
+## Mobile Client (Minimal Setup)
 
-You need your computer's IP address to connect the mobile app to the backend.
+The mobile app is a client for registration and record viewing. Core project intelligence is in the backend + ML pipeline.
 
-### Method 1: Using ifconfig
+### Minimal steps
 
-```bash
-ifconfig
-```
-
-Look for `inet` address under `wlo1` or `eth0` (usually looks like `192.168.x.x`)
-
-**Example output:**
-```
-wlo1: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
-        inet 192.168.1.105  netmask 255.255.255.0  broadcast 192.168.1.255
-```
-
-Your IP address is `192.168.1.105` in this example.
-
-### Method 2: Using hostname
+1. Find backend host IP:
 
 ```bash
 hostname -I
 ```
 
-Output example: `192.168.1.105`
-
-### Method 3: Using ip command
-
-```bash
-ip addr show | grep "inet " | grep -v 127.0.0.1
-```
-
-**Write down this IP address - you will need it for the mobile app configuration.**
-
----
-
-## Mobile App Build
-
-### Step 1: Update API URL
-
-Before building, you **MUST** update the backend URL in the mobile app.
-
-```bash
-# Open the API service file
-nano mobile_app/lib/services/api_service.dart
-```
-
-**Find line 11 and replace with your computer's IP:**
-
-```dart
-// BEFORE
-static const String baseUrl = 'http://localhost:5000';
-
-// AFTER (replace BASE_URL with YOUR IP)
-static const String baseUrl = 'BASE_URL:5000';
-```
-
-**Save:** Press `Ctrl+O`, then `Enter`, then `Ctrl+X`
-
-### Step 2: Get Flutter Dependencies
+2. Update API base URL in `mobile_app/lib/services/api_service.dart`.
+3. Build/install app:
 
 ```bash
 cd mobile_app
 flutter pub get
-```
-
-### Step 3: Build APK
-
-```bash
-# Build release APK (takes 2-5 minutes)
 flutter build apk --release
 ```
 
-**Output location:**
-```
-mobile_app/build/app/outputs/flutter-apk/app-release.apk
-```
+4. Use app for:
+  - face verification gate,
+  - vehicle registration,
+  - viewing records.
 
-**File size:** Approximately 50MB
-
----
-
-## APK Installation Methods
-
-### Method 1: Direct USB Installation
-
-```bash
-# Connect phone via USB
-# Enable USB debugging on phone
-# Then run:
-cd mobile_app
-flutter install
-```
-
-### Method 2: Copy APK Manually
-
-```bash
-# Copy APK to Downloads folder
-cp mobile_app/build/app/outputs/flutter-apk/app-release.apk ~/Downloads/
-
-# Then:
-# 1. Connect phone via USB
-# 2. Open phone storage on computer
-# 3. Copy app-release.apk to phone's Download folder
-# 4. On phone: Open Files app > Downloads > Tap app-release.apk
-# 5. Allow "Install from unknown sources" if prompted
-# 6. Install the app
-```
-
-### Method 3: Send via WhatsApp
-
-```bash
-# WhatsApp cannot send APK files directly, so rename it:
-
-# 1. Rename APK to ZIP
-cp mobile_app/build/app/outputs/flutter-apk/app-release.apk ~/Downloads/SmartVision.zip
-
-# 2. Send SmartVision.zip via WhatsApp Web
-#    - Open WhatsApp Web on computer
-#    - Send file to yourself or another contact
-#    
-# 3. On phone:
-#    - Download SmartVision.zip from WhatsApp
-#    - Rename SmartVision.zip back to SmartVision.apk
-#    - Install the APK
-```
-
-**Alternative: Use Google Drive or Dropbox to share the APK file**
-
-### Method 4: Local Web Server
-
-```bash
-# Serve APK over local network
-cd mobile_app/build/app/outputs/flutter-apk
-python3 -m http.server 8080
-
-# On phone browser, visit:
-# http://YOUR_COMPUTER_IP:8080/app-release.apk
-# Download and install
-```
-
----
-
-## How to Use
-
-### Step 1: Start Backend Server
-
-**On your computer:**
-
-```bash
-cd /home/hitech/Downloads/SmartVision
-./setup_and_run.sh
-```
-
-**Expected output:**
-```
-======================================================================
-SmartVision - Vehicle Registration Backend
-======================================================================
-Database: database/vehicles.db
-Image Storage: vehicle_images/
-======================================================================
-Ready to register vehicles!
-======================================================================
- * Running on http://0.0.0.0:5000
-```
-
-**Keep this terminal window open while using the mobile app.**
-
-### Step 2: Open Mobile App
-
-1. Open SmartVision app on your Android phone
-2. Grant permissions when asked (Camera, Storage)
-3. Ensure both devices are on the same WiFi network
-
-### Step 3: Face Verification (Login)
-
-1. On app launch, you will see **Face Verification**
-2. Tap **Scan Face** and capture a clear selfie (front camera)
-3. If your face matches the authorized face database, you will enter the app
-4. If not authorized, you will see: "You can't access the app. Please contact the administration team."
-
-### Step 4: Register a Vehicle
-
-1. Tap "Register Vehicle" tab
-2. Fill in the details:
-   - **License Plate** (Required) - Example: `MH20EE7602`
-   - **Owner Name** (Optional) - Example: `Megha`
-   - **Owner Phone** (Optional) - Example: `7856786789`
-   - **Owner Email** (Optional) - Example: `megha234@gmail.com`
-   - **Owner Address** (Optional) - Example: `Adore Home, Flat 506`
-3. Tap "Pick Image" and take a photo or select from gallery
-4. Tap "Register Vehicle"
-5. Wait for success confirmation
-
-### Step 5: View Registered Vehicles
-
-1. Tap "Records" tab
-2. View all registered vehicles
-3. Tap on any vehicle to view full details
+For day-to-day verification/entry operations, use the video analyzer and dashboard sections above.
 
 ---
 
@@ -749,20 +663,13 @@ Key packages used:
 - `deepface` (face verification)
 - `opencv-python`
 - `ultralytics`, `easyocr` (vehicle + plate pipeline)
+- `scikit-image`, `scipy`, `imagehash`, `Pillow` (MMVS similarity metrics)
 
-### Flutter Dependencies
+### Mobile Dependencies (Optional)
 
 File: `mobile_app/pubspec.yaml`
 
-```yaml
-dependencies:
-  flutter:
-    sdk: flutter
-  http: ^1.2.0
-  image_picker: ^1.0.7
-  provider: ^6.1.1
-  intl: ^0.19.0
-```
+The mobile client is optional for running the ML verification pipeline. You only need Flutter dependencies when building or testing the Android app.
 
 ---
 
@@ -785,9 +692,12 @@ python3 -m src.main
 
 # Run analyzer + dashboard UI
 python3 run_main_with_dashboard.py
+
+# Rebuild reference masks for all registered vehicles (called automatically too)
+python3 -c "from src.main import SmartVision; SmartVision().generate_reference_masks_for_registered_vehicles(force=False)"
 ```
 
-### Mobile App Operations
+### Mobile App Operations (Minimal)
 
 ```bash
 # Navigate to mobile app directory
@@ -798,12 +708,6 @@ flutter pub get
 
 # Build release APK
 flutter build apk --release
-
-# Install on connected device
-flutter install
-
-# Clean build cache
-flutter clean
 ```
 
 ### Network Commands
